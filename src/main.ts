@@ -1693,7 +1693,14 @@ class GameApp {
   private showIncomingInvite(invite: InviteData): void {
     this.inviteToastIcon.textContent = invite.type === 'trade' ? '🤝' : '⚔️';
     this.inviteToastTitle.textContent = invite.type === 'trade' ? '1:1 거래 신청' : '1:1 카드 투기장 신청';
-    this.inviteToastMsg.innerHTML = `<strong>${invite.fromName}</strong>님이 ${invite.type === 'trade' ? '거래' : '카드 투기장'}을 신청했습니다!`;
+    // [보안] 상대방이 입력한 이름을 innerHTML 로 넣으면 저장형 XSS 가 되므로 textContent 로 넣습니다.
+    this.inviteToastMsg.textContent = '';
+    const inviteFromStrong = document.createElement('strong');
+    inviteFromStrong.textContent = invite.fromName;
+    this.inviteToastMsg.appendChild(inviteFromStrong);
+    this.inviteToastMsg.appendChild(
+      document.createTextNode(`님이 ${invite.type === 'trade' ? '거래' : '카드 투기장'}을 신청했습니다!`)
+    );
     this.inviteToast.dataset.type = invite.type;
     this.inviteToast.dataset.roomId = String(invite.roomId);
     this.inviteToast.classList.remove('hidden');
@@ -2764,7 +2771,14 @@ class GameApp {
     // 1. 플로팅 토스트 배너 갱신
     if (count > 0) {
       const latest = this.pendingRequests[count - 1];
-      this.joinToastMsg.innerHTML = `<strong>${latest.name}</strong> 학생이 입장을 기다리고 있습니다.${count > 1 ? ` (외 ${count - 1}명)` : ''}`;
+      // [보안] 학생이 입력한 닉네임을 innerHTML 로 넣면 저장형 XSS 가 되므로 textContent 로 넣습니다.
+      this.joinToastMsg.textContent = '';
+      const latestNameStrong = document.createElement('strong');
+      latestNameStrong.textContent = latest.name;
+      this.joinToastMsg.appendChild(latestNameStrong);
+      this.joinToastMsg.appendChild(
+        document.createTextNode(` 학생이 입장을 기다리고 있습니다.${count > 1 ? ` (외 ${count - 1}명)` : ''}`)
+      );
 
       this.btnToastApprove.onclick = async (e) => {
         e.stopPropagation();

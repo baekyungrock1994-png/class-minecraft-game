@@ -6,10 +6,22 @@
         ".read": "auth != null",
 
         // 1. 방 메타데이터 (방 생성, 교사 관리)
-        // "마을 이어하기"는 UID가 아니라 비밀번호로 주인을 확인하는 방식이라
-        // UID 기준으로 제한하면 이어하기 기능이 깨지므로, 지금처럼 로그인한 사람 누구나 쓰기 가능하게 유지
+        // [보안] 방을 만든 사람만 meta 를 쓰고, hostUid 는 만든 뒤에 바뀌지 않습니다.
+        //  - 누구나 남의 방 meta 를 고치고 hostUid 를 자기 것으로 바꾸어 방을 탈취하던 경로를 막습니다.
+        //  - 교사 PIN 은 평문으로 저장하지 않고(앱이 teacherPinHash 로 저장),
+        //    기존 데이터의 teacherPin 필드는 더 이상 쓰지 못하게 막습니다.
         "meta": {
-          ".write": "auth != null"
+          ".write": "auth != null && ((!data.exists() && newData.child('hostUid').val() === auth.uid) || data.child('hostUid').val() === auth.uid)",
+          "hostUid": {
+            ".validate": "newData.isString() && (!data.exists() || data.val() === newData.val())"
+          },
+          "teacherPin": {
+            ".read": false,
+            ".write": false
+          },
+          "teacherPinHash": {
+            ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{64}$/)"
+          }
         },
 
         // 2. 학생 입장 승인 대기열

@@ -25,6 +25,22 @@ import {
 import * as THREE from 'three';
 import { BlockType, WorldType, PlotInfo } from './Constants.ts';
 
+/**
+ * [보안] 마을 관리 PIN 을 평문 대신 해시로 저장/비교하기 위한 도우미.
+ * 방 코드와 PIN 을 합쳐 해시하므로, 다른 방의 해시를 재사용할 수 없습니다.
+ * (crypto.subtle 은 HTTPS/localhost 에서만 동작하며, 없으면 빈 문자열을 돌려줍니다.)
+ */
+export async function hashRoomPin(roomCode: string, pin: string): Promise<string> {
+  const cleanPin = (pin || '').trim();
+  if (!cleanPin) return '';
+  if (typeof crypto === 'undefined' || !crypto.subtle) return '';
+  const data = new TextEncoder().encode(`${roomCode}:${cleanPin}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export interface PlayerNetworkData {
   uid: string;
   name: string;
@@ -282,16 +298,20 @@ export class NetworkManager {
     this.roomCode = generatedCode;
     const finalRoomTitle = roomName.trim() || `${this.playerName}의 교실 마을`;
 
-    // 방 메타데이터 생성
-    await set(ref(this.db, `rooms/${this.roomCode}/meta`), {
+    // 방 메타데이터 생성 (teacherPin 은 평문이 아니라 해시로 저장합니다)
+    const pinHash = await hashRoomPin(this.roomCode, teacherPin);
+    const roomMeta: Record<string, unknown> = {
       roomCode: this.roomCode,
       roomName: finalRoomTitle,
       hostUid: user.uid,
       teacherName: this.playerName,
-      teacherPin: teacherPin.trim(),
       maxPlayers: 16,
       createdAt: Date.now()
-    });
+    };
+    if (pinHash) {
+      roomMeta.teacherPinHash = pinHash;
+    }
+    await set(ref(this.db, `rooms/${this.roomCode}/meta`), roomMeta);
 
     // 교사 보관함에 방 기록 저장
     await this.saveTeacherRoomRecord(this.roomCode, finalRoomTitle, this.playerName, teacherPin.trim());
@@ -318,21 +338,39 @@ export class NetworkManager {
     }
 
     const meta = metaSnap.val();
-    if (meta.teacherPin && teacherPin.trim() && meta.teacherPin !== teacherPin.trim()) {
-      return { success: false, message: '마을 관리 비밀번호가 일치하지 않습니다.' };
+    // [보안] PIN 은 해시로 비교합니다. 예전 방(평문 teacherPin)은 그대로 호환합니다.
+    const enteredPin = teacherPin.trim();
+    if (enteredPin) {
+      if (meta.teacherPinHash) {
+        const pinHash = await hashRoomPin(code, enteredPin);
+        if (!pinHash || pinHash !== meta.teacherPinHash) {
+          return { success: false, message: '마을 관리 비밀번호가 일치하지 않습니다.' };
+        }
+      } else if (meta.teacherPin && meta.teacherPin !== enteredPin) {
+        return { success: false, message: '마을 관리 비밀번호가 일치하지 않습니다.' };
+      }
     }
 
     this.roomCode = code;
     this.role = 'teacher';
     this.playerName = teacherName.trim() || meta.teacherName || '선생님';
-    this.isHost = true;
     this.myPlotId = 0;
 
-    // 호스트 UID 갱신
-    await update(ref(this.db, `rooms/${this.roomCode}/meta`), {
-      hostUid: user.uid,
-      teacherName: this.playerName
-    });
+    // 호스트 UID 는 방을 만들 때 정해진 값이며 규칙상 임의로 덮어쓸 수 없습니다.
+    // 같은 브라우저(같은 익명 uid)로 이어하기 하면 호스트 권한이 그대로 유지되고,
+    // 다른 기기에서 열면 마을은 볼 수 있지만 관리 기능(승인·추방)은 원래 기기에서 해야 합니다.
+    this.isHost = !meta.hostUid || meta.hostUid === user.uid;
+    if (this.isHost) {
+      try {
+        await update(ref(this.db, `rooms/${this.roomCode}/meta`), {
+          teacherName: this.playerName
+        });
+      } catch (updateError) {
+        console.warn('마을 메타데이터 갱신을 건너뜁니다:', updateError);
+      }
+    } else {
+      console.warn('[보안] 이 마을의 호스트가 아닙니다. 관리 기능은 원래 기기에서 사용하세요.');
+    }
 
     // 교사 플레이어 등록 및 동기화 시작
     await this.registerPlayerInDb(0);
